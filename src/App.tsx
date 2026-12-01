@@ -40,15 +40,9 @@ import {
 } from "lucide-react";
 
 // ============================================================================
-// 1. CONFIGURATION (src/config/airtable.ts)
+// 1. SUPABASE CONFIGURATION
 // ============================================================================
-export const AIRTABLE_CONFIG = {
-  BASE_ID: "appOesONGuXYSN08p",
-  TABLE_ID: "tblZ6RekQAxXCv4zP",
-  API_URL: "https://api.airtable.com/v0/appOesONGuXYSN08p/tblZ6RekQAxXCv4zP",
-  // Isi dengan PAT baru setelah token lama di-revoke/dirotasi.
-  API_KEY: "PASTE_NEW_AIRTABLE_PAT_HERE",
-};
+import { supabase } from "./lib/supabase";
 
 // ============================================================================
 // 2. TYPES (src/types/product.ts)
@@ -123,7 +117,7 @@ export function formatIDR(amount: number): string {
 }
 
 /**
- * Sanitasi HTML untuk mencegah XSS saat merender rich_text_description dari Airtable.
+ * Sanitasi HTML untuk mencegah XSS saat merender rich_text_description dari Supabase.
  * Menghapus tag berbahaya (<script>, <iframe>, <object>, <embed>, <style>, <link>, <meta>)
  * serta atribut event handler (on*) dan javascript: URI.
  */
@@ -184,124 +178,68 @@ export function sanitizeHtml(dirtyHtml: string): string {
 }
 
 // ============================================================================
-// 4. AIRTABLE API SERVICE (src/services/airtableService.ts)
+// 4. SUPABASE DATA SERVICE
 // ============================================================================
-interface AirtableRecord {
+interface SupabaseProductRow {
   id: string;
-  createdTime?: string;
-  fields: Record<string, unknown>;
+  title: string | null;
+  description: string | null;
+  rich_text_description: string | null;
+  price: number | string | null;
+  images: unknown;
+  shop_name: string | null;
+  shop_city: string | null;
+  shop_logo: string | null;
+  tokopedia_url: string | null;
 }
 
-interface AirtableListResponse {
-  records: AirtableRecord[];
-  offset?: string;
+function parseImages(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => typeof item === "string" ? item : "")
+      .filter((url) => url.startsWith("http://") || url.startsWith("https://"));
+  }
+  if (typeof value === "string") {
+    return value.split(",").map((url) => url.trim())
+      .filter((url) => url.startsWith("http://") || url.startsWith("https://"));
+  }
+  return [];
 }
 
-/**
- * Memetakan record mentah dari Airtable menjadi struktur Product aplikasi.
- * Menangani nilai kosong/null dan format images (string URL atau array Attachment).
- */
-function mapAirtableRecordToProduct(record: AirtableRecord): Product {
-  const f = record.fields || {};
-
-  // Parsing images: mendukung string URL tunggal, dipisah koma, atau Airtable Attachment array
-  let parsedImages: string[] = [];
-  if (typeof f.images === "string" && f.images.trim().length > 0) {
-    parsedImages = f.images
-      .split(",")
-      .map((url) => url.trim())
-      .filter((url) => url.startsWith("http://") || url.startsWith("https://"));
-  } else if (Array.isArray(f.images)) {
-    parsedImages = f.images
-      .map((item) => {
-        if (typeof item === "string") return item;
-        if (item && typeof item === "object" && "url" in item) {
-          return String((item as { url: unknown }).url);
-        }
-        return "";
-      })
-      .filter((url) => url.startsWith("http://") || url.startsWith("https://"));
-  }
-
-  // Parsing shop_image: mendukung string atau Attachment array
-  let parsedShopImage: string | null = null;
-  if (typeof f.shop_image === "string" && f.shop_image.trim().length > 0) {
-    parsedShopImage = f.shop_image.trim();
-  } else if (Array.isArray(f.shop_image) && f.shop_image.length > 0) {
-    const first = f.shop_image[0];
-    if (typeof first === "string") parsedShopImage = first;
-    else if (first && typeof first === "object" && "url" in first) {
-      parsedShopImage = String((first as { url: unknown }).url);
-    }
-  }
-
-  const parsedPrice =
-    typeof f.price === "number"
-      ? f.price
-      : typeof f.price === "string"
-      ? Number(f.price.replace(/[^0-9.-]+/g, "")) || 0
-      : 0;
-
+function mapSupabaseRowToProduct(row: SupabaseProductRow): Product {
   return {
-    recordId: record.id,
-    productId:
-      typeof f.id === "string" && f.id.trim().length > 0
-        ? f.id.trim()
-        : record.id,
-    title:
-      typeof f.title === "string" && f.title.trim().length > 0
-        ? f.title.trim()
-        : "Produk Tanpa Judul",
-    description: typeof f.description === "string" ? f.description : "",
-    richDescription:
-      typeof f.rich_text_description === "string"
-        ? f.rich_text_description
-        : "",
-    price: parsedPrice,
-    images: parsedImages,
-    shopName:
-      typeof f.shop_name === "string" && f.shop_name.trim().length > 0
-        ? f.shop_name.trim()
-        : "Toko Terdaftar",
-    shopCity:
-      typeof f.shop_city === "string" && f.shop_city.trim().length > 0
-        ? f.shop_city.trim()
-        : "Indonesia",
-    shopImage: parsedShopImage,
-    tokopediaUrl:
-      typeof f.tokopedia_url === "string" && f.tokopedia_url.trim().length > 0
-        ? f.tokopedia_url.trim()
-        : null,
+    recordId: row.id,
+    productId: row.id,
+    title: row.title?.trim() || "Produk Tanpa Judul",
+    description: row.description || "",
+    richDescription: row.rich_text_description || "",
+    price: Number(row.price) || 0,
+    images: parseImages(row.images),
+    shopName: row.shop_name?.trim() || "Toko Terdaftar",
+    shopCity: row.shop_city?.trim() || "Indonesia",
+    shopImage: row.shop_logo || null,
+    tokopediaUrl: row.tokopedia_url || null,
   };
 }
+
+const PRODUCT_PAGE_SIZE = 50;
 
 export async function getProducts(offset?: string): Promise<{
   products: Product[];
   offset?: string;
 }> {
-  const url = new URL(AIRTABLE_CONFIG.API_URL);
-  if (offset) {
-    url.searchParams.set("offset", offset);
-  }
+  const start = Math.max(0, Number(offset) || 0);
+  const { data, error } = await supabase
+    .from("tokped_produk")
+    .select("id,title,description,rich_text_description,price,images,shop_name,shop_city,shop_logo,tokopedia_url")
+    .order("created_at", { ascending: false })
+    .range(start, start + PRODUCT_PAGE_SIZE - 1);
 
-  const response = await fetch(url.toString(), {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${AIRTABLE_CONFIG.API_KEY}`,
-      "Content-Type": "application/json",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Gagal memuat data dari Airtable (HTTP ${response.status})`);
-  }
-
-  const data: AirtableListResponse = await response.json();
-  const products = (data.records || []).map(mapAirtableRecordToProduct);
-
+  if (error) throw new Error(`Gagal memuat produk dari Supabase: ${error.message}`);
+  const rows = (data || []) as SupabaseProductRow[];
   return {
-    products,
-    offset: data.offset,
+    products: rows.map(mapSupabaseRowToProduct),
+    offset: rows.length === PRODUCT_PAGE_SIZE ? String(start + PRODUCT_PAGE_SIZE) : undefined,
   };
 }
 
@@ -314,18 +252,23 @@ export interface ProductWriteInput {
   price: number; images: string; shop_name: string; shop_city: string;
   shop_image: string; tokopedia_url: string;
 }
-function toAirtableFields(input: ProductWriteInput) {
+
+function toSupabaseRow(input: ProductWriteInput) {
   return {
-    id: input.id.trim(), title: input.title.trim(), description: input.description,
-    rich_text_description: input.rich_text_description, price: Number(input.price) || 0,
-    images: input.images.trim(), shop_name: input.shop_name.trim(),
-    shop_city: input.shop_city.trim(), shop_image: input.shop_image.trim(),
-    tokopedia_url: input.tokopedia_url.trim(),
+    id: input.id.trim(),
+    title: input.title.trim(),
+    description: input.description,
+    rich_text_description: input.rich_text_description,
+    price: Number(input.price) || 0,
+    images: input.images.split(",").map((url) => url.trim())
+      .filter((url) => url.startsWith("http://") || url.startsWith("https://")),
+    shop_name: input.shop_name.trim() || null,
+    shop_city: input.shop_city.trim() || null,
+    shop_logo: input.shop_image.trim() || null,
+    tokopedia_url: input.tokopedia_url.trim() || null,
   };
 }
-function airtableWriteHeaders() {
-  return { Authorization: `Bearer ${AIRTABLE_CONFIG.API_KEY}`, "Content-Type": "application/json" };
-}
+
 export async function getAllProducts(): Promise<Product[]> {
   const all: Product[] = [];
   let offset: string | undefined;
@@ -336,55 +279,41 @@ export async function getAllProducts(): Promise<Product[]> {
   } while (offset);
   return all;
 }
+
 export async function createProduct(input: ProductWriteInput): Promise<Product> {
-  const response = await fetch(AIRTABLE_CONFIG.API_URL, {
-    method: "POST", headers: airtableWriteHeaders(),
-    body: JSON.stringify({ records: [{ fields: toAirtableFields(input) }] }),
-  });
-  if (!response.ok) throw new Error(`Gagal menambahkan produk (HTTP ${response.status}): ${await response.text()}`);
-  const data = await response.json();
-  return mapAirtableRecordToProduct(data.records[0]);
+  const { data, error } = await supabase
+    .from("tokped_produk")
+    .insert(toSupabaseRow(input))
+    .select("id,title,description,rich_text_description,price,images,shop_name,shop_city,shop_logo,tokopedia_url")
+    .single();
+  if (error) throw new Error(`Gagal menambahkan produk: ${error.message}`);
+  return mapSupabaseRowToProduct(data as SupabaseProductRow);
 }
+
 export async function updateProduct(recordId: string, input: ProductWriteInput): Promise<Product> {
-  const response = await fetch(`${AIRTABLE_CONFIG.API_URL}/${encodeURIComponent(recordId)}`, {
-    method: "PATCH", headers: airtableWriteHeaders(),
-    body: JSON.stringify({ fields: toAirtableFields(input) }),
-  });
-  if (!response.ok) throw new Error(`Gagal memperbarui produk (HTTP ${response.status}): ${await response.text()}`);
-  return mapAirtableRecordToProduct(await response.json());
+  const { data, error } = await supabase
+    .from("tokped_produk")
+    .update(toSupabaseRow(input))
+    .eq("id", recordId)
+    .select("id,title,description,rich_text_description,price,images,shop_name,shop_city,shop_logo,tokopedia_url")
+    .single();
+  if (error) throw new Error(`Gagal memperbarui produk: ${error.message}`);
+  return mapSupabaseRowToProduct(data as SupabaseProductRow);
 }
+
 export async function deleteProduct(recordId: string): Promise<void> {
-  const response = await fetch(`${AIRTABLE_CONFIG.API_URL}/${encodeURIComponent(recordId)}`, {
-    method: "DELETE", headers: airtableWriteHeaders(),
-  });
-  if (!response.ok) throw new Error(`Gagal menghapus produk (HTTP ${response.status}): ${await response.text()}`);
+  const { error } = await supabase.from("tokped_produk").delete().eq("id", recordId);
+  if (error) throw new Error(`Gagal menghapus produk: ${error.message}`);
 }
 
-export async function getProductById(
-  productId: string
-): Promise<Product | null> {
-  const safeId = productId.replace(/"/g, '\\"');
-  const url = new URL(AIRTABLE_CONFIG.API_URL);
-  url.searchParams.set("filterByFormula", `{id} = "${safeId}"`);
-  url.searchParams.set("maxRecords", "1");
-
-  const response = await fetch(url.toString(), {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${AIRTABLE_CONFIG.API_KEY}`,
-      "Content-Type": "application/json",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Airtable API Error: ${response.status}`);
-  }
-
-  const data: AirtableListResponse = await response.json();
-  if (data.records && data.records.length > 0) {
-    return mapAirtableRecordToProduct(data.records[0]);
-  }
-  return null;
+export async function getProductById(productId: string): Promise<Product | null> {
+  const { data, error } = await supabase
+    .from("tokped_produk")
+    .select("id,title,description,rich_text_description,price,images,shop_name,shop_city,shop_logo,tokopedia_url")
+    .eq("id", productId)
+    .maybeSingle();
+  if (error) throw new Error(`Gagal mencari produk: ${error.message}`);
+  return data ? mapSupabaseRowToProduct(data as SupabaseProductRow) : null;
 }
 
 // ============================================================================
@@ -408,7 +337,7 @@ function useProducts() {
       setError(
         err instanceof Error
           ? err.message
-          : "Terjadi kesalahan saat menghubungi Airtable."
+          : "Terjadi kesalahan saat menghubungi Supabase."
       );
     } finally {
       setLoading(false);
@@ -1768,7 +1697,7 @@ function ProductDetailPage({
               description={
                 selectedProductId
                   ? `Produk dengan ID "${selectedProductId}" tidak ditemukan.`
-                  : "Belum ada data produk yang tersedia dari Airtable."
+                  : "Belum ada data produk yang tersedia dari Supabase."
               }
               actionLabel="Coba Lagi"
               onAction={retryProductLoad}
@@ -1795,7 +1724,7 @@ function ProductDetailPage({
               richDescription={currentProduct.richDescription}
             />
 
-            {/* Katalog Produk Airtable Lainnya (Switch Produk & Pagination Offset) */}
+            {/* Katalog Produk Supabase Lainnya (Switch Produk & Pagination Offset) */}
             {products.length > 1 && (
               <section className="mt-2 bg-white px-4 py-4">
                 <div className="mb-3 flex items-center justify-between">
@@ -1886,7 +1815,7 @@ function ProductDetailPage({
         </BottomActionBar>
       )}
 
-      {/* Modal Pencarian & Daftar Produk Airtable */}
+      {/* Modal Pencarian & Daftar Produk Supabase */}
       <Modal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
@@ -2456,7 +2385,7 @@ function AdminPage() {
   const loadProducts = useCallback(async () => {
     setLoading(true); setError(null);
     try { setProducts(await getAllProducts()); }
-    catch (err) { setError(err instanceof Error ? err.message : "Gagal mengambil produk dari Airtable."); }
+    catch (err) { setError(err instanceof Error ? err.message : "Gagal mengambil produk dari Supabase."); }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { loadProducts(); }, [loadProducts]);
@@ -2479,18 +2408,18 @@ function AdminPage() {
     if (!form.id.trim() || !form.title.trim()) { setError("ID produk dan nama produk wajib diisi."); return; }
     setSaving(true); setError(null); setNotice(null);
     try {
-      if (editing) { await updateProduct(editing.recordId, form); setNotice("Produk berhasil diperbarui di Airtable."); }
-      else { await createProduct(form); setNotice("Produk baru berhasil ditambahkan ke Airtable."); }
+      if (editing) { await updateProduct(editing.recordId, form); setNotice("Produk berhasil diperbarui di Supabase."); }
+      else { await createProduct(form); setNotice("Produk baru berhasil ditambahkan ke Supabase."); }
       setShowForm(false); setEditing(null); await loadProducts();
     } catch (err) { setError(err instanceof Error ? err.message : "Gagal menyimpan produk."); }
     finally { setSaving(false); }
   };
   const removeProduct = async (product: Product) => {
-    if (!window.confirm(`Hapus produk "${product.title}" dari Airtable? Tindakan ini tidak dapat dibatalkan.`)) return;
+    if (!window.confirm(`Hapus produk "${product.title}" dari Supabase? Tindakan ini tidak dapat dibatalkan.`)) return;
     setDeletingId(product.recordId); setError(null); setNotice(null);
     try {
       await deleteProduct(product.recordId);
-      setNotice("Produk berhasil dihapus dari Airtable.");
+      setNotice("Produk berhasil dihapus dari Supabase.");
       setProducts((current) => current.filter((item) => item.recordId !== product.recordId));
     } catch (err) { setError(err instanceof Error ? err.message : "Gagal menghapus produk."); }
     finally { setDeletingId(null); }
@@ -2505,7 +2434,7 @@ function AdminPage() {
         <section className="mb-3 rounded-xl bg-[#03AC0E] p-4 text-white">
           <p className="text-xs font-medium text-white/80">TOKOPEDIA SELLER CENTER</p>
           <h2 className="mt-1 text-xl font-bold">Manajemen Produk</h2>
-          <p className="mt-1 text-xs text-white/90">Tambah, ubah, dan hapus produk langsung pada tabel Airtable.</p>
+          <p className="mt-1 text-xs text-white/90">Tambah, ubah, dan hapus produk langsung pada tabel Supabase.</p>
           <div className="mt-4 flex items-end justify-between">
             <div><p className="text-xs text-white/80">Total produk</p><p className="text-2xl font-bold">{loading ? "…" : products.length}</p></div>
             <button type="button" onClick={loadProducts} disabled={loading} className="rounded-lg bg-white/15 px-3 py-2 text-xs font-semibold disabled:opacity-50"><RefreshCw className="mr-1 inline h-3.5 w-3.5" /> Muat ulang</button>
@@ -2532,8 +2461,8 @@ function AdminPage() {
             <button type="submit" disabled={saving} className="flex-1 rounded-lg bg-[#03AC0E] px-3 py-2.5 text-sm font-bold text-white disabled:opacity-60">{saving ? "Menyimpan…" : editing ? "Simpan Perubahan" : "Tambah Produk"}</button>
           </div>
         </form>}
-        <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-bold text-[#212121]">Daftar Produk Airtable</h3><button type="button" onClick={startCreate} className="inline-flex items-center gap-1 rounded-lg bg-[#03AC0E] px-3 py-2 text-xs font-bold text-white shadow-sm"><Plus className="h-4 w-4" /> Tambah</button></div>
-        {loading ? <div className="rounded-xl bg-white p-6 text-center text-sm text-[#757575]">Memuat semua produk dari Airtable…</div>
+        <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-bold text-[#212121]">Daftar Produk Supabase</h3><button type="button" onClick={startCreate} className="inline-flex items-center gap-1 rounded-lg bg-[#03AC0E] px-3 py-2 text-xs font-bold text-white shadow-sm"><Plus className="h-4 w-4" /> Tambah</button></div>
+        {loading ? <div className="rounded-xl bg-white p-6 text-center text-sm text-[#757575]">Memuat semua produk dari Supabase…</div>
         : products.length === 0 ? <div className="rounded-xl bg-white p-6 text-center text-sm text-[#757575]">Belum ada produk. Tekan Tambah untuk membuat produk pertama.</div>
         : <div className="space-y-2">{products.map((product) => <article key={product.recordId} className="flex gap-3 rounded-xl border border-[#E6E8EB] bg-white p-3">
           {product.images[0] ? <img src={product.images[0]} alt="" className="h-16 w-16 shrink-0 rounded-lg bg-[#F3F4F5] object-cover" /> : <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-[#F3F4F5] text-[#9AA0A6]"><ImageOff className="h-6 w-6" /></div>}
